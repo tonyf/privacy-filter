@@ -1,6 +1,9 @@
 mod http;
 
-use std::{net::SocketAddr, path::PathBuf};
+use std::{
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Result, bail};
 use clap::Parser;
@@ -9,8 +12,10 @@ use privacy_filter_download::{ModelCache, ModelPaths, default_cache_dir};
 
 #[derive(Debug, Parser)]
 struct Args {
-    #[arg(long, default_value = "127.0.0.1:8787")]
-    bind: SocketAddr,
+    #[arg(long)]
+    bind: Option<SocketAddr>,
+    #[arg(long)]
+    unix_socket: Option<PathBuf>,
     #[arg(long)]
     model: Option<PathBuf>,
     #[arg(long)]
@@ -26,11 +31,71 @@ async fn main() -> Result<()> {
     let args = Args::parse();
     let paths = resolve_paths(&args)?;
     let filter = PrivacyFilter::from_paths(&paths.model, &paths.tokenizer)?;
-    let listener = tokio::net::TcpListener::bind(args.bind).await?;
+    let target = resolve_listen_target(&args)?;
 
-    axum::serve(listener, http::router(http::AppState::new(filter))).await?;
+    serve(filter, target).await?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ListenTarget {
+    Tcp(SocketAddr),
+    #[cfg(unix)]
+    Unix(PathBuf),
+}
+
+fn resolve_listen_target(args: &Args) -> Result<ListenTarget> {
+    match (args.bind, &args.unix_socket) {
+        (Some(_), Some(_)) => bail!("--bind and --unix-socket cannot be used together"),
+        (Some(addr), None) => Ok(ListenTarget::Tcp(addr)),
+        (None, Some(path)) => unix_listen_target(path),
+        (None, None) => Ok(ListenTarget::Tcp("127.0.0.1:8787".parse()?)),
+    }
+}
+
+#[cfg(unix)]
+fn unix_listen_target(path: &Path) -> Result<ListenTarget> {
+    Ok(ListenTarget::Unix(path.to_path_buf()))
+}
+
+#[cfg(not(unix))]
+fn unix_listen_target(_path: &Path) -> Result<ListenTarget> {
+    bail!("--unix-socket is only supported on Unix platforms")
+}
+
+async fn serve(filter: PrivacyFilter, target: ListenTarget) -> Result<()> {
+    match target {
+        ListenTarget::Tcp(addr) => {
+            let listener = tokio::net::TcpListener::bind(addr).await?;
+            axum::serve(listener, http::router(http::AppState::new(filter))).await?;
+        }
+        #[cfg(unix)]
+        ListenTarget::Unix(path) => {
+            prepare_unix_socket_path(&path)?;
+            let listener = tokio::net::UnixListener::bind(&path)?;
+            axum::serve(listener, http::router(http::AppState::new(filter))).await?;
+        }
+    }
 
     Ok(())
+}
+
+#[cfg(unix)]
+fn prepare_unix_socket_path(path: &Path) -> Result<()> {
+    use std::{fs, io::ErrorKind, os::unix::fs::FileTypeExt};
+
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_socket() => {
+            fs::remove_file(path)?;
+            Ok(())
+        }
+        Ok(_) => bail!(
+            "unix socket path exists and is not a socket: {}",
+            path.display()
+        ),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn resolve_paths(args: &Args) -> Result<ModelPaths> {
@@ -107,5 +172,65 @@ mod tests {
         let err = resolve_paths(&args).unwrap_err().to_string();
 
         assert!(err.contains("--model and --tokenizer must be provided together"));
+    }
+
+    #[test]
+    fn default_listen_target_is_tcp_bind_address() {
+        let args = Args::parse_from(["privacy-filter-serve"]);
+
+        let target = resolve_listen_target(&args).unwrap();
+
+        assert_eq!(target, ListenTarget::Tcp("127.0.0.1:8787".parse().unwrap()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_socket_selects_unix_listener_target() {
+        let args = Args::parse_from(["privacy-filter-serve", "--unix-socket", "/tmp/pf.sock"]);
+
+        let target = resolve_listen_target(&args).unwrap();
+
+        assert_eq!(target, ListenTarget::Unix(PathBuf::from("/tmp/pf.sock")));
+    }
+
+    #[test]
+    fn bind_and_unix_socket_conflict() {
+        let args = Args::parse_from([
+            "privacy-filter-serve",
+            "--bind",
+            "127.0.0.1:9000",
+            "--unix-socket",
+            "/tmp/pf.sock",
+        ]);
+
+        let err = resolve_listen_target(&args).unwrap_err().to_string();
+
+        assert!(err.contains("--bind and --unix-socket"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stale_unix_socket_path_is_removed_before_bind() {
+        let temp = tempfile::tempdir().unwrap();
+        let socket_path = temp.path().join("privacy-filter.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket_path).unwrap();
+        drop(listener);
+
+        prepare_unix_socket_path(&socket_path).unwrap();
+
+        assert!(!socket_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_socket_unix_path_is_not_removed() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("privacy-filter.sock");
+        std::fs::write(&path, b"not a socket").unwrap();
+
+        let err = prepare_unix_socket_path(&path).unwrap_err().to_string();
+
+        assert!(err.contains("exists and is not a socket"));
+        assert!(path.exists());
     }
 }

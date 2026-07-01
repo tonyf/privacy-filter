@@ -1116,6 +1116,7 @@ dependencies = [
  "privacy-filter-download",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tower",
 ]
