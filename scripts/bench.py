@@ -8,7 +8,7 @@ prints a markdown table with forward latency and tokens/sec.
 
 Examples:
   python3 scripts/bench.py
-  python3 scripts/bench.py --lengths 189,756 --warmup 1 --iters 3
+  python3 scripts/bench.py --lengths 128,512 --warmup 1 --iters 3
   python3 scripts/bench.py --release
 """
 

@@ -83,6 +83,14 @@ fn parse_bench_config(args: &Args) -> Result<BenchConfig> {
     if lengths.is_empty() {
         bail!("--lengths must include at least one token count");
     }
+    for &tokens in &lengths {
+        if !(1..=privacy_filter::MAX_SEQUENCE_TOKENS).contains(&tokens) {
+            bail!(
+                "benchmark length {tokens} must be in 1..={}",
+                privacy_filter::MAX_SEQUENCE_TOKENS
+            );
+        }
+    }
 
     Ok(BenchConfig {
         lengths,
@@ -174,5 +182,24 @@ mod tests {
         let err = parse_bench_config(&args).unwrap_err().to_string();
 
         assert!(err.contains("--lengths must include at least one token count"));
+    }
+
+    #[test]
+    fn benchmark_config_rejects_zero_length_without_loading_model() {
+        let args = Args::parse_from(["privacy-filter", "--bench", "--lengths", "0"]);
+
+        let err = parse_bench_config(&args).unwrap_err().to_string();
+
+        assert!(err.contains("benchmark length 0"));
+    }
+
+    #[test]
+    fn benchmark_config_rejects_too_large_length_without_loading_model() {
+        let too_large = (privacy_filter::MAX_SEQUENCE_TOKENS + 1).to_string();
+        let args = Args::parse_from(["privacy-filter", "--bench", "--lengths", &too_large]);
+
+        let err = parse_bench_config(&args).unwrap_err().to_string();
+
+        assert!(err.contains(&format!("benchmark length {too_large}")));
     }
 }

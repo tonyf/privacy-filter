@@ -12,4 +12,3 @@ anyhow.workspace = true
 clap.workspace = true
 privacy-filter = { path = "../privacy-filter" }
 privacy-filter-download = { path = "../privacy-filter-download" }
-tracing-subscriber.workspace = true
