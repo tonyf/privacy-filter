@@ -9,9 +9,13 @@ use privacy_filter_download::ModelCache;
 const DEFAULT_INPUT: &str = "My name is Harry Potter and my email is harry.potter@hogwarts.edu.";
 
 fn main() -> Result<()> {
-    tracing_subscriber::fmt::try_init().ok();
-
     let args = Args::parse();
+    let bench_config = if args.bench {
+        Some(parse_bench_config(&args)?)
+    } else {
+        None
+    };
+
     let paths = match resolve_paths(&args)? {
         PathResolution::Direct(paths) => paths,
         PathResolution::Cache {
@@ -28,8 +32,8 @@ fn main() -> Result<()> {
     };
 
     let mut filter = PrivacyFilter::from_paths(&paths.model, &paths.tokenizer)?;
-    if args.bench {
-        return run_benchmark(&mut filter, &args);
+    if let Some(config) = bench_config {
+        return run_benchmark(&mut filter, &config);
     }
 
     let input = if args.text.is_empty() {
@@ -63,7 +67,14 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn run_benchmark(filter: &mut PrivacyFilter, args: &Args) -> Result<()> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BenchConfig {
+    lengths: Vec<usize>,
+    warmup: usize,
+    iters: usize,
+}
+
+fn parse_bench_config(args: &Args) -> Result<BenchConfig> {
     if args.iters == 0 {
         bail!("--iters must be greater than zero");
     }
@@ -73,9 +84,19 @@ fn run_benchmark(filter: &mut PrivacyFilter, args: &Args) -> Result<()> {
         bail!("--lengths must include at least one token count");
     }
 
+    Ok(BenchConfig {
+        lengths,
+        warmup: args.warmup,
+        iters: args.iters,
+    })
+}
+
+fn run_benchmark(filter: &mut PrivacyFilter, config: &BenchConfig) -> Result<()> {
+    let lengths = &config.lengths;
+
     println!(
         "ort privacy-filter | Rampart q4 ONNX | WebGPU EP | {} warmup | {} iters\n",
-        args.warmup, args.iters
+        config.warmup, config.iters
     );
     println!(
         "| {:>8} | {:>11} | {:>8} | {:>8} |",
@@ -83,8 +104,8 @@ fn run_benchmark(filter: &mut PrivacyFilter, args: &Args) -> Result<()> {
     );
     println!("|---------:|------------:|---------:|---------:|");
 
-    for tokens in lengths {
-        match filter.benchmark_forward(tokens, args.warmup, args.iters) {
+    for &tokens in lengths {
+        match filter.benchmark_forward(tokens, config.warmup, config.iters) {
             Ok(row) => {
                 println!(
                     "| {:>8} | {:>11.1} | {:>8.0} | {:>8} |",
@@ -122,4 +143,36 @@ fn parse_lengths(value: &str) -> Result<Vec<usize>> {
                 .with_context(|| format!("invalid token length {item:?}"))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn benchmark_config_rejects_invalid_lengths_without_loading_model() {
+        let args = Args::parse_from(["privacy-filter", "--bench", "--lengths", "one"]);
+
+        let err = parse_bench_config(&args).unwrap_err().to_string();
+
+        assert!(err.contains("invalid token length"));
+    }
+
+    #[test]
+    fn benchmark_config_rejects_zero_iters_without_loading_model() {
+        let args = Args::parse_from(["privacy-filter", "--bench", "--iters", "0"]);
+
+        let err = parse_bench_config(&args).unwrap_err().to_string();
+
+        assert!(err.contains("--iters must be greater than zero"));
+    }
+
+    #[test]
+    fn benchmark_config_rejects_empty_lengths_without_loading_model() {
+        let args = Args::parse_from(["privacy-filter", "--bench", "--lengths", ","]);
+
+        let err = parse_bench_config(&args).unwrap_err().to_string();
+
+        assert!(err.contains("--lengths must include at least one token count"));
+    }
 }
