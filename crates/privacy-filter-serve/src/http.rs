@@ -3,7 +3,7 @@ use std::sync::Arc;
 use anyhow::Error;
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{State, rejection::JsonRejection},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -96,8 +96,9 @@ async fn health() -> Json<HealthResponse> {
 
 async fn detect(
     State(state): State<AppState>,
-    Json(request): Json<TextRequest>,
+    payload: Result<Json<TextRequest>, JsonRejection>,
 ) -> Result<Json<DetectResponse>, AppError> {
+    let request = parse_text_request(payload)?;
     validate_text(&request.text)?;
 
     let mut filter = state.filter.lock().await;
@@ -114,8 +115,9 @@ async fn detect(
 
 async fn redact(
     State(state): State<AppState>,
-    Json(request): Json<TextRequest>,
+    payload: Result<Json<TextRequest>, JsonRejection>,
 ) -> Result<Json<RedactResponse>, AppError> {
+    let request = parse_text_request(payload)?;
     validate_text(&request.text)?;
 
     let mut filter = state.filter.lock().await;
@@ -139,6 +141,14 @@ fn validate_text(text: &str) -> Result<(), AppError> {
     Ok(())
 }
 
+fn parse_text_request(
+    payload: Result<Json<TextRequest>, JsonRejection>,
+) -> Result<TextRequest, AppError> {
+    payload
+        .map(|Json(request)| request)
+        .map_err(|_rejection| AppError::BadRequest(EMPTY_TEXT_MESSAGE))
+}
+
 impl From<Span> for SpanResponse {
     fn from(span: Span) -> Self {
         Self {
@@ -155,7 +165,33 @@ impl From<Span> for SpanResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{body::to_bytes, http::StatusCode};
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode},
+        routing::post,
+    };
+    use tower::ServiceExt;
+
+    async fn validate_only(
+        payload: Result<Json<TextRequest>, JsonRejection>,
+    ) -> Result<StatusCode, AppError> {
+        let request = parse_text_request(payload)?;
+        validate_text(&request.text)?;
+
+        Ok(StatusCode::NO_CONTENT)
+    }
+
+    async fn post_validate(body: &'static str, content_type: Option<&'static str>) -> Response {
+        let app = Router::new().route("/detect", post(validate_only));
+        let mut request = Request::post("/detect").body(Body::from(body)).unwrap();
+        if let Some(content_type) = content_type {
+            request
+                .headers_mut()
+                .insert("content-type", content_type.parse().unwrap());
+        }
+
+        app.oneshot(request).await.unwrap()
+    }
 
     #[tokio::test]
     async fn health_returns_ok_status() {
@@ -167,6 +203,36 @@ mod tests {
     #[tokio::test]
     async fn empty_text_validation_returns_bad_request_message() {
         let response = validate_text("").unwrap_err().into_response();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(&body[..], b"text must not be empty");
+    }
+
+    #[tokio::test]
+    async fn missing_text_json_returns_bad_request_message() {
+        let response = post_validate("{}", Some("application/json")).await;
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(&body[..], b"text must not be empty");
+    }
+
+    #[tokio::test]
+    async fn malformed_json_returns_bad_request_message() {
+        let response = post_validate("{", Some("application/json")).await;
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(&body[..], b"text must not be empty");
+    }
+
+    #[tokio::test]
+    async fn missing_content_type_returns_bad_request_message() {
+        let response = post_validate(r#"{"text":"hello"}"#, None).await;
         let status = response.status();
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
 

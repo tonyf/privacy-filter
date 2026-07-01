@@ -14,3 +14,4 @@ tokio = { workspace = true, features = ["net"] }
 
 [dev-dependencies]
 serde_json.workspace = true
+tower = { version = "0.5.3", features = ["util"] }
