@@ -61,11 +61,11 @@ impl ModelCache {
         let paths = self.paths();
         let mut missing = Vec::new();
 
-        if !paths.model.exists() {
+        if !asset_ready(&paths.model) {
             missing.push(MODEL_FILE);
         }
 
-        if !paths.tokenizer.exists() {
+        if !asset_ready(&paths.tokenizer) {
             missing.push(TOKENIZER_FILE);
         }
 
@@ -80,16 +80,22 @@ impl ModelCache {
             format!("create model cache directory {}", self.cache_dir.display())
         })?;
 
-        if !paths.model.exists() {
+        if !asset_ready(&paths.model) {
             materialize_asset(&source.model, &paths.model, MODEL_FILE)?;
         }
 
-        if !paths.tokenizer.exists() {
+        if !asset_ready(&paths.tokenizer) {
             materialize_asset(&source.tokenizer, &paths.tokenizer, TOKENIZER_FILE)?;
         }
 
         Ok(paths)
     }
+}
+
+fn asset_ready(path: &Path) -> bool {
+    path.metadata()
+        .map(|metadata| metadata.is_file() && metadata.len() > 0)
+        .unwrap_or(false)
 }
 
 fn materialize_asset(source: &AssetLocation, destination: &Path, file_name: &str) -> Result<()> {
@@ -98,6 +104,8 @@ fn materialize_asset(source: &AssetLocation, destination: &Path, file_name: &str
         if bytes_written == 0 {
             bail!("empty asset {file_name} from {}", source_label(source));
         }
+
+        remove_invalid_destination(destination, file_name)?;
 
         fs::rename(&temp_path, destination).with_context(|| {
             format!(
@@ -113,6 +121,41 @@ fn materialize_asset(source: &AssetLocation, destination: &Path, file_name: &str
     }
 
     result
+}
+
+fn remove_invalid_destination(destination: &Path, file_name: &str) -> Result<()> {
+    if asset_ready(destination) {
+        return Ok(());
+    }
+
+    let metadata = match destination.symlink_metadata() {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(error).with_context(|| {
+                format!(
+                    "inspect cached asset {file_name} at {}",
+                    destination.display()
+                )
+            });
+        }
+    };
+
+    if metadata.is_dir() {
+        fs::remove_dir_all(destination).with_context(|| {
+            format!(
+                "remove invalid cached directory {file_name} at {}",
+                destination.display()
+            )
+        })
+    } else {
+        fs::remove_file(destination).with_context(|| {
+            format!(
+                "remove invalid cached asset {file_name} at {}",
+                destination.display()
+            )
+        })
+    }
 }
 
 fn write_temp_asset(source: &AssetLocation, temp_path: &Path, file_name: &str) -> Result<u64> {
@@ -222,6 +265,66 @@ mod tests {
 
         assert_eq!(fs::read(paths.model).unwrap(), b"model");
         assert_eq!(fs::read(paths.tokenizer).unwrap(), b"tokenizer");
+    }
+
+    #[test]
+    fn ensure_assets_repairs_zero_byte_cached_model_from_local_source() {
+        let temp = tempfile::tempdir().unwrap();
+        let source_dir = temp.path().join("source");
+        let cache_dir = temp.path().join("cache");
+        fs::create_dir_all(&source_dir).unwrap();
+        fs::create_dir_all(&cache_dir).unwrap();
+
+        let source_model = source_dir.join(MODEL_FILE);
+        let source_tokenizer = source_dir.join(TOKENIZER_FILE);
+        fs::write(&source_model, b"model").unwrap();
+        fs::write(&source_tokenizer, b"source tokenizer").unwrap();
+
+        let cached_model = cache_dir.join(MODEL_FILE);
+        let cached_tokenizer = cache_dir.join(TOKENIZER_FILE);
+        fs::write(&cached_model, b"").unwrap();
+        fs::write(&cached_tokenizer, b"cached tokenizer").unwrap();
+
+        let cache = ModelCache::new(&cache_dir);
+        let paths = cache
+            .ensure_assets(Some(&AssetSource {
+                model: AssetLocation::Path(source_model),
+                tokenizer: AssetLocation::Path(source_tokenizer),
+            }))
+            .unwrap();
+
+        assert_eq!(fs::read(paths.model).unwrap(), b"model");
+        assert_eq!(fs::read(paths.tokenizer).unwrap(), b"cached tokenizer");
+    }
+
+    #[test]
+    fn ensure_assets_repairs_directory_cached_model_from_local_source() {
+        let temp = tempfile::tempdir().unwrap();
+        let source_dir = temp.path().join("source");
+        let cache_dir = temp.path().join("cache");
+        fs::create_dir_all(&source_dir).unwrap();
+        fs::create_dir_all(&cache_dir).unwrap();
+
+        let source_model = source_dir.join(MODEL_FILE);
+        let source_tokenizer = source_dir.join(TOKENIZER_FILE);
+        fs::write(&source_model, b"model").unwrap();
+        fs::write(&source_tokenizer, b"source tokenizer").unwrap();
+
+        let cached_model = cache_dir.join(MODEL_FILE);
+        let cached_tokenizer = cache_dir.join(TOKENIZER_FILE);
+        fs::create_dir(&cached_model).unwrap();
+        fs::write(&cached_tokenizer, b"cached tokenizer").unwrap();
+
+        let cache = ModelCache::new(&cache_dir);
+        let paths = cache
+            .ensure_assets(Some(&AssetSource {
+                model: AssetLocation::Path(source_model),
+                tokenizer: AssetLocation::Path(source_tokenizer),
+            }))
+            .unwrap();
+
+        assert_eq!(fs::read(paths.model).unwrap(), b"model");
+        assert_eq!(fs::read(paths.tokenizer).unwrap(), b"cached tokenizer");
     }
 
     #[test]
