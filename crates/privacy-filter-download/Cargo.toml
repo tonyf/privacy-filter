@@ -1,0 +1,12 @@
+[package]
+name = "privacy-filter-download"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

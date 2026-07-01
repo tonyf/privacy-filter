@@ -1,0 +1,15 @@
+[package]
+name = "privacy-filter-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "privacy-filter"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+privacy-filter = { path = "../privacy-filter" }
+privacy-filter-download = { path = "../privacy-filter-download" }
+tracing-subscriber.workspace = true
