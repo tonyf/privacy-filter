@@ -12,6 +12,9 @@ use privacy_filter::{PrivacyFilter, Span};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
+const EMPTY_TEXT_MESSAGE: &str = "text must not be empty";
+const INTERNAL_ERROR_MESSAGE: &str = "internal server error";
+
 #[derive(Clone)]
 pub struct AppState {
     filter: Arc<Mutex<PrivacyFilter>>,
@@ -72,8 +75,8 @@ impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         match self {
             Self::BadRequest(message) => (StatusCode::BAD_REQUEST, message).into_response(),
-            Self::Runtime(error) => {
-                (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response()
+            Self::Runtime(_error) => {
+                (StatusCode::INTERNAL_SERVER_ERROR, INTERNAL_ERROR_MESSAGE).into_response()
             }
         }
     }
@@ -95,9 +98,7 @@ async fn detect(
     State(state): State<AppState>,
     Json(request): Json<TextRequest>,
 ) -> Result<Json<DetectResponse>, AppError> {
-    if request.text.is_empty() {
-        return Err(AppError::BadRequest("text must not be empty"));
-    }
+    validate_text(&request.text)?;
 
     let mut filter = state.filter.lock().await;
     let detection = filter.detect(&request.text)?;
@@ -115,9 +116,7 @@ async fn redact(
     State(state): State<AppState>,
     Json(request): Json<TextRequest>,
 ) -> Result<Json<RedactResponse>, AppError> {
-    if request.text.is_empty() {
-        return Err(AppError::BadRequest("text must not be empty"));
-    }
+    validate_text(&request.text)?;
 
     let mut filter = state.filter.lock().await;
     let redaction = filter.redact(&request.text)?;
@@ -130,6 +129,14 @@ async fn redact(
             .map(SpanResponse::from)
             .collect(),
     }))
+}
+
+fn validate_text(text: &str) -> Result<(), AppError> {
+    if text.is_empty() {
+        return Err(AppError::BadRequest(EMPTY_TEXT_MESSAGE));
+    }
+
+    Ok(())
 }
 
 impl From<Span> for SpanResponse {
@@ -148,6 +155,35 @@ impl From<Span> for SpanResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::{body::to_bytes, http::StatusCode};
+
+    #[tokio::test]
+    async fn health_returns_ok_status() {
+        let Json(response) = health().await;
+
+        assert_eq!(response.status, "ok");
+    }
+
+    #[tokio::test]
+    async fn empty_text_validation_returns_bad_request_message() {
+        let response = validate_text("").unwrap_err().into_response();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(&body[..], b"text must not be empty");
+    }
+
+    #[tokio::test]
+    async fn runtime_errors_return_stable_internal_error_message() {
+        let response = AppError::from(anyhow::anyhow!("model path /secret/model_q4.onnx failed"))
+            .into_response();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(&body[..], b"internal server error");
+    }
 
     #[test]
     fn redact_response_serializes_redacted_text_and_spans() {

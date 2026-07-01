@@ -51,3 +51,61 @@ fn resolve_paths(args: &Args) -> Result<ModelPaths> {
         _ => bail!("--model and --tokenizer must be provided together"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_model_and_tokenizer_paths_do_not_use_cache() {
+        let args = Args::parse_from([
+            "privacy-filter-serve",
+            "--model",
+            "model_q4.onnx",
+            "--tokenizer",
+            "tokenizer.json",
+            "--cache-dir",
+            "/missing/cache",
+            "--no-download",
+        ]);
+
+        let paths = resolve_paths(&args).unwrap();
+
+        assert_eq!(
+            paths,
+            ModelPaths {
+                model: PathBuf::from("model_q4.onnx"),
+                tokenizer: PathBuf::from("tokenizer.json"),
+            }
+        );
+    }
+
+    #[test]
+    fn no_download_returns_cache_paths() {
+        let args = Args::parse_from([
+            "privacy-filter-serve",
+            "--cache-dir",
+            "/tmp/privacy-filter-test-cache",
+            "--no-download",
+        ]);
+
+        let paths = resolve_paths(&args).unwrap();
+
+        assert_eq!(
+            paths,
+            ModelPaths {
+                model: PathBuf::from("/tmp/privacy-filter-test-cache/model_q4.onnx"),
+                tokenizer: PathBuf::from("/tmp/privacy-filter-test-cache/tokenizer.json"),
+            }
+        );
+    }
+
+    #[test]
+    fn model_without_tokenizer_errors() {
+        let args = Args::parse_from(["privacy-filter-serve", "--model", "model_q4.onnx"]);
+
+        let err = resolve_paths(&args).unwrap_err().to_string();
+
+        assert!(err.contains("--model and --tokenizer must be provided together"));
+    }
+}

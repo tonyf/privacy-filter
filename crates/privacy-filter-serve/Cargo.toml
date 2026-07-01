@@ -11,7 +11,6 @@ privacy-filter = { path = "../privacy-filter" }
 privacy-filter-download = { path = "../privacy-filter-download" }
 serde.workspace = true
 tokio = { workspace = true, features = ["net"] }
-tracing-subscriber.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
