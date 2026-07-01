@@ -1086,6 +1086,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "privacy-filter-bench"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "privacy-filter",
+ "privacy-filter-download",
+ "tokenizers",
+]
+
+[[package]]
 name = "privacy-filter-cli"
 version = "0.1.0"
 dependencies = [

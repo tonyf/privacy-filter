@@ -2,6 +2,7 @@
 members = [
     "crates/privacy-filter",
     "crates/privacy-filter-cli",
+    "crates/privacy-filter-bench",
     "crates/privacy-filter-serve",
     "crates/privacy-filter-download",
 ]

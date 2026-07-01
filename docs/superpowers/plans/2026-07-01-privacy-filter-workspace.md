@@ -17,8 +17,8 @@
   - Define workspace dependencies.
 - Modify: `.gitignore`
   - Keep build artifacts and local model assets out of git.
-- Modify: `scripts/bench.py`
-  - Run the benchmark through `privacy-filter-cli`.
+- Create: `crates/privacy-filter-bench`
+  - Run benchmark-only code through a Rust binary.
 - Delete after migration: `src/main.rs`
   - Its logic moves into library and CLI crates.
 - Create: `crates/privacy-filter/Cargo.toml`
@@ -998,7 +998,6 @@ git commit -m "Add privacy filter model cache"
 **Files:**
 - Modify: `crates/privacy-filter-cli/src/args.rs`
 - Modify: `crates/privacy-filter-cli/src/main.rs`
-- Modify: `scripts/bench.py`
 - Delete: `src/main.rs`
 
 - [ ] **Step 1: Write failing argument-resolution tests**
@@ -1266,16 +1265,11 @@ fn parse_lengths(value: &str) -> Result<Vec<usize>> {
 }
 ```
 
-- [ ] **Step 5: Update benchmark script**
+- [ ] **Step 5: Add benchmark crate**
 
-In `scripts/bench.py`, change the cargo command construction to include the
-CLI package:
-
-```python
-    command = ["cargo", "run", "-p", "privacy-filter-cli"]
-```
-
-Keep the existing `--release` and benchmark flag behavior unchanged.
+Create `crates/privacy-filter-bench` as the Rust-only benchmark entrypoint.
+It owns benchmark flags, synthetic token-count input generation, warmup/timing,
+and markdown table output.
 
 - [ ] **Step 6: Remove the old single-crate source file**
 
@@ -1296,7 +1290,7 @@ Expected: all CLI tests pass.
 Run:
 
 ```bash
-git add crates/privacy-filter-cli scripts/bench.py src/main.rs
+git add crates/privacy-filter-cli crates/privacy-filter-bench src/main.rs
 git commit -m "Add privacy filter CLI crate"
 ```
 
@@ -1686,7 +1680,7 @@ and `.cargo-cache/` must not appear as staged files.
 Run:
 
 ```bash
-git add Cargo.lock Cargo.toml .gitignore scripts/bench.py crates docs/superpowers/plans/2026-07-01-privacy-filter-workspace.md
+git add Cargo.lock Cargo.toml .gitignore crates docs/superpowers/plans/2026-07-01-privacy-filter-workspace.md
 git add -u src
 git commit -m "Finish privacy filter workspace migration"
 ```

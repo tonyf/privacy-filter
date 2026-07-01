@@ -14,14 +14,6 @@ pub struct Args {
     pub cache_dir: Option<PathBuf>,
     #[arg(long)]
     pub no_download: bool,
-    #[arg(long)]
-    pub bench: bool,
-    #[arg(long, default_value = "128,256,512")]
-    pub lengths: String,
-    #[arg(long, default_value_t = 3)]
-    pub warmup: usize,
-    #[arg(long, default_value_t = 10)]
-    pub iters: usize,
     pub text: Vec<String>,
 }
 
@@ -105,5 +97,12 @@ mod tests {
         let err = resolve_paths(&args).unwrap_err().to_string();
 
         assert!(err.contains("--model and --tokenizer"));
+    }
+
+    #[test]
+    fn bench_flag_is_not_part_of_redaction_cli() {
+        let err = Args::try_parse_from(["privacy-filter", "--bench"]).unwrap_err();
+
+        assert!(err.to_string().contains("unexpected argument '--bench'"));
     }
 }

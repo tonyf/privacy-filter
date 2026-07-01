@@ -2,12 +2,13 @@
 
 ## Goal
 
-Turn the current single binary into a Cargo workspace with four crates:
+Turn the current single binary into a Cargo workspace with five crates:
 
 - `privacy-filter`: reusable ONNX model library.
 - `privacy-filter-cli`: command-line interface for running the model.
 - `privacy-filter-serve`: small HTTP service for running the model.
 - `privacy-filter-download`: model asset download and cache management.
+- `privacy-filter-bench`: benchmark-only command-line interface.
 
 The library must take explicit paths to the model and tokenizer. Cache discovery
 and download policy belong outside the model crate.
@@ -31,6 +32,7 @@ The root `Cargo.toml` becomes a virtual workspace manifest:
 members = [
   "crates/privacy-filter",
   "crates/privacy-filter-cli",
+  "crates/privacy-filter-bench",
   "crates/privacy-filter-serve",
   "crates/privacy-filter-download",
 ]
@@ -102,13 +104,34 @@ Initial flags:
 - `--tokenizer <path>`
 - `--cache-dir <path>`
 - `--no-download`
-- `--bench`
+
+If `--model` and `--tokenizer` are both supplied, the CLI uses them directly and
+does not download. Otherwise it resolves assets from the cache directory.
+
+### `privacy-filter-bench`
+
+This is the benchmark-only command-line runner. It owns:
+
+- Benchmark flags.
+- Synthetic token-count input generation.
+- Forward-pass warmup and timing loops.
+- Markdown benchmark table output.
+
+Initial flags:
+
+- `--model <path>`
+- `--tokenizer <path>`
+- `--cache-dir <path>`
+- `--no-download`
 - `--lengths <csv>`
 - `--warmup <n>`
 - `--iters <n>`
 
-If `--model` and `--tokenizer` are both supplied, the CLI uses them directly and
-does not download. Otherwise it resolves assets from the cache directory.
+Benchmarks should be run with Cargo directly:
+
+```bash
+cargo run -p privacy-filter-bench -- --lengths 128,256,512 --warmup 3 --iters 10
+```
 
 ### `privacy-filter-serve`
 
@@ -179,6 +202,8 @@ Required tests:
 - `privacy-filter-download` can populate a temp cache from local source files.
 - `privacy-filter-cli` argument parsing distinguishes direct paths from cached
   resolution.
+- `privacy-filter-bench` validates benchmark lengths and iteration counts
+  without loading the model.
 - `privacy-filter-serve` request/response types serialize as expected.
 
 Broad verification:

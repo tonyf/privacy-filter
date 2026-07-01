@@ -1,8 +1,4 @@
-use std::{
-    fmt,
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{fmt, path::Path};
 
 use anyhow::{Result, anyhow, bail};
 use ort::{
@@ -12,7 +8,6 @@ use ort::{
 };
 use tokenizers::Tokenizer;
 
-const BENCH_SEED_TEXT: &str = "Case 0: Anna Kowalski reported an issue. Contact at anna.kowalski0@mail.example.com or +48 123 456 789. Ships to 12 Elm Street, Lyon. Refund to IBAN DE89 3704 0044 0532 0130 00.\n\n";
 const OUTPUT_NAME: &str = "logits";
 const NUM_LABELS: usize = 35;
 
@@ -37,13 +32,6 @@ pub struct Detection {
 pub struct Redaction {
     pub spans: Vec<Span>,
     pub redacted: String,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct BenchmarkRow {
-    pub tokens: usize,
-    pub forward: Duration,
-    pub tokens_per_second: f64,
 }
 
 pub struct PrivacyFilter {
@@ -126,35 +114,20 @@ impl PrivacyFilter {
         Ok(Redaction { spans, redacted })
     }
 
-    pub fn benchmark_forward(
-        &mut self,
-        tokens: usize,
-        warmup: usize,
-        iters: usize,
-    ) -> Result<BenchmarkRow> {
-        if iters == 0 {
-            bail!("iters must be greater than zero");
+    pub fn forward_token_ids(&mut self, input_ids: &[i64]) -> Result<Vec<f32>> {
+        if input_ids.is_empty() {
+            bail!("input token ids must not be empty");
+        }
+        if input_ids.len() > MAX_SEQUENCE_TOKENS {
+            bail!(
+                "input token ids length {} exceeds Rampart's {}-token maximum",
+                input_ids.len(),
+                MAX_SEQUENCE_TOKENS
+            );
         }
 
-        let input_ids = build_bench_ids(&self.tokenizer, tokens)?;
         let attention_mask = vec![1_i64; input_ids.len()];
-
-        for _ in 0..warmup {
-            run_forward(&mut self.session, &input_ids, &attention_mask)?;
-        }
-
-        let start = Instant::now();
-        for _ in 0..iters {
-            run_forward(&mut self.session, &input_ids, &attention_mask)?;
-        }
-        let forward = start.elapsed().div_f64(iters as f64);
-        let tokens_per_second = tokens as f64 / forward.as_secs_f64();
-
-        Ok(BenchmarkRow {
-            tokens,
-            forward,
-            tokens_per_second,
-        })
+        run_logits(&mut self.session, input_ids, &attention_mask)
     }
 }
 
@@ -557,28 +530,6 @@ fn redact_text(input: &str, spans: &[Span]) -> String {
     redacted
 }
 
-fn build_bench_ids(tokenizer: &Tokenizer, tokens: usize) -> Result<Vec<i64>> {
-    if tokens > MAX_SEQUENCE_TOKENS {
-        bail!("benchmark length {tokens} exceeds Rampart's {MAX_SEQUENCE_TOKENS}-token maximum");
-    }
-
-    let seed = tokenizer
-        .encode(BENCH_SEED_TEXT, false)
-        .map_err(|err| anyhow!("failed to tokenize benchmark seed text: {err}"))?;
-    let seed_ids = seed.get_ids();
-    if seed_ids.is_empty() {
-        bail!("benchmark seed text produced no tokens");
-    }
-
-    Ok(seed_ids
-        .iter()
-        .copied()
-        .cycle()
-        .take(tokens)
-        .map(i64::from)
-        .collect())
-}
-
 fn run_logits(
     session: &mut Session,
     input_ids: &[i64],
@@ -608,34 +559,6 @@ fn run_logits(
 
     Ok(logits_from_output(shape, logits, seq_len)?.to_vec())
 }
-
-fn run_forward(session: &mut Session, input_ids: &[i64], attention_mask: &[i64]) -> Result<()> {
-    let seq_len = input_ids.len();
-    let token_type_ids = vec![0_i64; seq_len];
-    let input_ids_tensor = TensorRef::from_array_view((vec![1_i64, seq_len as i64], input_ids))
-        .map_err(|err| anyhow!("failed to create input_ids tensor: {err}"))?;
-    let attention_mask_tensor =
-        TensorRef::from_array_view((vec![1_i64, seq_len as i64], attention_mask))
-            .map_err(|err| anyhow!("failed to create attention_mask tensor: {err}"))?;
-    let token_type_ids_tensor =
-        TensorRef::from_array_view((vec![1_i64, seq_len as i64], token_type_ids.as_slice()))
-            .map_err(|err| anyhow!("failed to create token_type_ids tensor: {err}"))?;
-    let outputs = session
-        .run(inputs![
-            "input_ids" => input_ids_tensor,
-            "attention_mask" => attention_mask_tensor,
-            "token_type_ids" => token_type_ids_tensor
-        ])
-        .map_err(|err| anyhow!("failed to run ONNX model: {err}"))?;
-    let output = model_output(&outputs)?;
-    let (shape, logits) = output
-        .try_extract_tensor::<f32>()
-        .map_err(|err| anyhow!("failed to extract {OUTPUT_NAME} output tensor: {err}"))?;
-    let _ = logits_from_output(shape, logits, seq_len)?;
-
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
