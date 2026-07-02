@@ -9,6 +9,7 @@ use anyhow::{Result, bail};
 use clap::Parser;
 use privacy_filter::PrivacyFilter;
 use privacy_filter_download::{ModelCache, ModelPaths, default_cache_dir};
+use privacy_filter_tokenizer::PrivacyFilterTokenizer;
 
 #[derive(Debug, Parser)]
 struct Args {
@@ -30,10 +31,11 @@ struct Args {
 async fn main() -> Result<()> {
     let args = Args::parse();
     let paths = resolve_paths(&args)?;
-    let filter = PrivacyFilter::from_paths(&paths.model, &paths.tokenizer)?;
+    let tokenizer = PrivacyFilterTokenizer::from_path(&paths.tokenizer)?;
+    let filter = PrivacyFilter::from_model_path(&paths.model)?;
     let target = resolve_listen_target(&args)?;
 
-    serve(filter, target).await?;
+    serve(filter, tokenizer, target).await?;
     Ok(())
 }
 
@@ -63,17 +65,29 @@ fn unix_listen_target(_path: &Path) -> Result<ListenTarget> {
     bail!("--unix-socket is only supported on Unix platforms")
 }
 
-async fn serve(filter: PrivacyFilter, target: ListenTarget) -> Result<()> {
+async fn serve(
+    filter: PrivacyFilter,
+    tokenizer: PrivacyFilterTokenizer,
+    target: ListenTarget,
+) -> Result<()> {
     match target {
         ListenTarget::Tcp(addr) => {
             let listener = tokio::net::TcpListener::bind(addr).await?;
-            axum::serve(listener, http::router(http::AppState::new(filter))).await?;
+            axum::serve(
+                listener,
+                http::router(http::AppState::new(filter, tokenizer)),
+            )
+            .await?;
         }
         #[cfg(unix)]
         ListenTarget::Unix(path) => {
             prepare_unix_socket_path(&path)?;
             let listener = tokio::net::UnixListener::bind(&path)?;
-            axum::serve(listener, http::router(http::AppState::new(filter))).await?;
+            axum::serve(
+                listener,
+                http::router(http::AppState::new(filter, tokenizer)),
+            )
+            .await?;
         }
     }
 

@@ -1082,7 +1082,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "ort",
- "tokenizers",
 ]
 
 [[package]]
@@ -1093,7 +1092,7 @@ dependencies = [
  "clap",
  "privacy-filter",
  "privacy-filter-download",
- "tokenizers",
+ "privacy-filter-tokenizer",
 ]
 
 [[package]]
@@ -1104,6 +1103,7 @@ dependencies = [
  "clap",
  "privacy-filter",
  "privacy-filter-download",
+ "privacy-filter-tokenizer",
 ]
 
 [[package]]
@@ -1125,11 +1125,21 @@ dependencies = [
  "clap",
  "privacy-filter",
  "privacy-filter-download",
+ "privacy-filter-tokenizer",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "tower",
+]
+
+[[package]]
+name = "privacy-filter-tokenizer"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "privacy-filter",
+ "tokenizers",
 ]
 
 [[package]]

@@ -5,6 +5,7 @@ use args::{Args, PathResolution, resolve_paths};
 use clap::Parser;
 use privacy_filter::PrivacyFilter;
 use privacy_filter_download::ModelCache;
+use privacy_filter_tokenizer::PrivacyFilterTokenizer;
 
 const DEFAULT_INPUT: &str = "My name is Harry Potter and my email is harry.potter@hogwarts.edu.";
 
@@ -26,13 +27,15 @@ fn main() -> Result<()> {
         }
     };
 
-    let mut filter = PrivacyFilter::from_paths(&paths.model, &paths.tokenizer)?;
+    let tokenizer = PrivacyFilterTokenizer::from_path(&paths.tokenizer)?;
+    let mut filter = PrivacyFilter::from_model_path(&paths.model)?;
     let input = if args.text.is_empty() {
         DEFAULT_INPUT.to_string()
     } else {
         args.text.join(" ")
     };
-    let redaction = filter.redact(&input)?;
+    let tokenized = tokenizer.tokenize(&input)?;
+    let redaction = filter.redact_tokenized(&input, &tokenized)?;
 
     println!("Input:\n{input}\n");
     if redaction.spans.is_empty() {

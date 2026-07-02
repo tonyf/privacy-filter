@@ -6,7 +6,6 @@ use ort::{
     session::{Session, SessionOutputs, builder::GraphOptimizationLevel},
     value::{DynValue, TensorRef},
 };
-use tokenizers::Tokenizer;
 
 const OUTPUT_NAME: &str = "logits";
 const NUM_LABELS: usize = 35;
@@ -34,8 +33,37 @@ pub struct Redaction {
     pub redacted: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenizedInput {
+    input_ids: Vec<i64>,
+    offsets: Vec<(usize, usize)>,
+}
+
+impl TokenizedInput {
+    pub fn from_parts(input_ids: Vec<i64>, offsets: Vec<(usize, usize)>) -> Result<Self> {
+        validate_tokenized_input_count(input_ids.len())?;
+
+        if input_ids.len() != offsets.len() {
+            bail!(
+                "input produced {} token ids but {} offsets",
+                input_ids.len(),
+                offsets.len()
+            );
+        }
+
+        Ok(Self { input_ids, offsets })
+    }
+
+    pub fn input_ids(&self) -> &[i64] {
+        &self.input_ids
+    }
+
+    pub fn offsets(&self) -> &[(usize, usize)] {
+        &self.offsets
+    }
+}
+
 pub struct PrivacyFilter {
-    tokenizer: Tokenizer,
     session: Session,
 }
 
@@ -46,88 +74,38 @@ impl fmt::Debug for PrivacyFilter {
 }
 
 impl PrivacyFilter {
-    pub fn from_paths(
-        model_path: impl AsRef<Path>,
-        tokenizer_path: impl AsRef<Path>,
-    ) -> Result<Self> {
+    pub fn from_model_path(model_path: impl AsRef<Path>) -> Result<Self> {
         let model_path = model_path.as_ref();
-        let tokenizer_path = tokenizer_path.as_ref();
 
         if !model_path.exists() {
             bail!("model path does not exist: {}", model_path.display());
         }
-        if !tokenizer_path.exists() {
-            bail!(
-                "tokenizer path does not exist: {}",
-                tokenizer_path.display()
-            );
-        }
 
-        let tokenizer = Tokenizer::from_file(tokenizer_path).map_err(|err| {
-            anyhow!(
-                "failed to load tokenizer {}: {err}",
-                tokenizer_path.display()
-            )
-        })?;
-        let session = create_session(model_path)?;
-
-        Ok(Self { tokenizer, session })
+        Ok(Self {
+            session: create_session(model_path)?,
+        })
     }
 
-    pub fn detect(&mut self, text: &str) -> Result<Detection> {
-        let encoding = self
-            .tokenizer
-            .encode(text, false)
-            .map_err(|err| anyhow!("failed to tokenize input: {err}"))?;
-
-        let input_ids = encoding
-            .get_ids()
-            .iter()
-            .map(|id| i64::from(*id))
-            .collect::<Vec<_>>();
-        let offsets = encoding.get_offsets().to_vec();
-
-        if input_ids.is_empty() {
-            bail!("input produced no tokens");
-        }
-        if input_ids.len() > MAX_SEQUENCE_TOKENS {
-            bail!(
-                "input produced {} tokens; Rampart supports at most {} tokens",
-                input_ids.len(),
-                MAX_SEQUENCE_TOKENS
-            );
-        }
-
-        let attention_mask = vec![1_i64; input_ids.len()];
-        let logits = run_logits(&mut self.session, &input_ids, &attention_mask)?;
-        let label_ids = argmax_decode(&logits, input_ids.len());
+    pub fn detect_tokenized(&mut self, text: &str, input: &TokenizedInput) -> Result<Detection> {
+        let logits = run_logits(&mut self.session, input.input_ids())?;
+        let label_ids = argmax_decode(&logits, input.input_ids().len());
         let token_scores = selected_label_scores(&logits, &label_ids);
-        let spans = labels_to_spans(text, &label_ids, &offsets, &token_scores);
+        let spans = labels_to_spans(text, &label_ids, input.offsets(), &token_scores);
 
         Ok(Detection { spans })
     }
 
-    pub fn redact(&mut self, text: &str) -> Result<Redaction> {
-        let Detection { spans } = self.detect(text)?;
+    pub fn redact_tokenized(&mut self, text: &str, input: &TokenizedInput) -> Result<Redaction> {
+        let Detection { spans } = self.detect_tokenized(text, input)?;
         let redacted = redact_text(text, &spans);
 
         Ok(Redaction { spans, redacted })
     }
 
     pub fn forward_token_ids(&mut self, input_ids: &[i64]) -> Result<Vec<f32>> {
-        if input_ids.is_empty() {
-            bail!("input token ids must not be empty");
-        }
-        if input_ids.len() > MAX_SEQUENCE_TOKENS {
-            bail!(
-                "input token ids length {} exceeds Rampart's {}-token maximum",
-                input_ids.len(),
-                MAX_SEQUENCE_TOKENS
-            );
-        }
+        validate_forward_token_count(input_ids.len())?;
 
-        let attention_mask = vec![1_i64; input_ids.len()];
-        run_logits(&mut self.session, input_ids, &attention_mask)
+        run_logits(&mut self.session, input_ids)
     }
 }
 
@@ -378,6 +356,36 @@ fn create_session(model_path: impl AsRef<Path>) -> Result<Session> {
         .map_err(|err| anyhow!("failed to load ONNX model: {err}"))
 }
 
+fn validate_tokenized_input_count(token_count: usize) -> Result<()> {
+    if token_count == 0 {
+        bail!("input produced no tokens");
+    }
+    if token_count > MAX_SEQUENCE_TOKENS {
+        bail!(
+            "input produced {} tokens; Rampart supports at most {} tokens",
+            token_count,
+            MAX_SEQUENCE_TOKENS
+        );
+    }
+
+    Ok(())
+}
+
+fn validate_forward_token_count(token_count: usize) -> Result<()> {
+    if token_count == 0 {
+        bail!("input token ids must not be empty");
+    }
+    if token_count > MAX_SEQUENCE_TOKENS {
+        bail!(
+            "input token ids length {} exceeds Rampart's {}-token maximum",
+            token_count,
+            MAX_SEQUENCE_TOKENS
+        );
+    }
+
+    Ok(())
+}
+
 fn model_output<'outputs>(outputs: &'outputs SessionOutputs<'_>) -> Result<&'outputs DynValue> {
     if let Some(output) = outputs.get(OUTPUT_NAME) {
         Ok(output)
@@ -530,17 +538,14 @@ fn redact_text(input: &str, spans: &[Span]) -> String {
     redacted
 }
 
-fn run_logits(
-    session: &mut Session,
-    input_ids: &[i64],
-    attention_mask: &[i64],
-) -> Result<Vec<f32>> {
+fn run_logits(session: &mut Session, input_ids: &[i64]) -> Result<Vec<f32>> {
     let seq_len = input_ids.len();
+    let attention_mask = vec![1_i64; seq_len];
     let token_type_ids = vec![0_i64; seq_len];
     let input_ids_tensor = TensorRef::from_array_view((vec![1_i64, seq_len as i64], input_ids))
         .map_err(|err| anyhow!("failed to create input_ids tensor: {err}"))?;
     let attention_mask_tensor =
-        TensorRef::from_array_view((vec![1_i64, seq_len as i64], attention_mask))
+        TensorRef::from_array_view((vec![1_i64, seq_len as i64], attention_mask.as_slice()))
             .map_err(|err| anyhow!("failed to create attention_mask tensor: {err}"))?;
     let token_type_ids_tensor =
         TensorRef::from_array_view((vec![1_i64, seq_len as i64], token_type_ids.as_slice()))
@@ -559,6 +564,7 @@ fn run_logits(
 
     Ok(logits_from_output(shape, logits, seq_len)?.to_vec())
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -595,8 +601,17 @@ mod tests {
     }
 
     #[test]
+    fn tokenized_input_requires_matching_ids_and_offsets() {
+        let err = TokenizedInput::from_parts(vec![1, 2], vec![(0, 1)])
+            .unwrap_err()
+            .to_string();
+
+        assert!(err.contains("2 token ids but 1 offsets"));
+    }
+
+    #[test]
     fn constructor_reports_missing_explicit_model_path() {
-        let err = PrivacyFilter::from_paths("/missing/model_q4.onnx", "/missing/tokenizer.json")
+        let err = PrivacyFilter::from_model_path("/missing/model_q4.onnx")
             .unwrap_err()
             .to_string();
 

@@ -12,3 +12,4 @@ anyhow.workspace = true
 clap.workspace = true
 privacy-filter = { path = "../privacy-filter" }
 privacy-filter-download = { path = "../privacy-filter-download" }
+privacy-filter-tokenizer = { path = "../privacy-filter-tokenizer" }

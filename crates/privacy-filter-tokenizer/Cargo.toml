@@ -1,0 +1,9 @@
+[package]
+name = "privacy-filter-tokenizer"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+privacy-filter = { path = "../privacy-filter" }
+tokenizers.workspace = true

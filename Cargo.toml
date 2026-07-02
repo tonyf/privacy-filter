@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/privacy-filter",
+    "crates/privacy-filter-tokenizer",
     "crates/privacy-filter-cli",
     "crates/privacy-filter-bench",
     "crates/privacy-filter-serve",

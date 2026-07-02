@@ -9,6 +9,7 @@ use axum::{
     routing::{get, post},
 };
 use privacy_filter::{PrivacyFilter, Span};
+use privacy_filter_tokenizer::PrivacyFilterTokenizer;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
@@ -18,12 +19,14 @@ const INTERNAL_ERROR_MESSAGE: &str = "internal server error";
 #[derive(Clone)]
 pub struct AppState {
     filter: Arc<Mutex<PrivacyFilter>>,
+    tokenizer: Arc<PrivacyFilterTokenizer>,
 }
 
 impl AppState {
-    pub fn new(filter: PrivacyFilter) -> Self {
+    pub fn new(filter: PrivacyFilter, tokenizer: PrivacyFilterTokenizer) -> Self {
         Self {
             filter: Arc::new(Mutex::new(filter)),
+            tokenizer: Arc::new(tokenizer),
         }
     }
 }
@@ -101,8 +104,9 @@ async fn detect(
     let request = parse_text_request(payload)?;
     validate_text(&request.text)?;
 
+    let tokenized = state.tokenizer.tokenize(&request.text)?;
     let mut filter = state.filter.lock().await;
-    let detection = filter.detect(&request.text)?;
+    let detection = filter.detect_tokenized(&request.text, &tokenized)?;
 
     Ok(Json(DetectResponse {
         spans: detection
@@ -120,8 +124,9 @@ async fn redact(
     let request = parse_text_request(payload)?;
     validate_text(&request.text)?;
 
+    let tokenized = state.tokenizer.tokenize(&request.text)?;
     let mut filter = state.filter.lock().await;
-    let redaction = filter.redact(&request.text)?;
+    let redaction = filter.redact_tokenized(&request.text, &tokenized)?;
 
     Ok(Json(RedactResponse {
         redacted: redaction.redacted,

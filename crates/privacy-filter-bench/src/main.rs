@@ -7,7 +7,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::Parser;
 use privacy_filter::{MAX_SEQUENCE_TOKENS, PrivacyFilter};
 use privacy_filter_download::{ModelCache, ModelPaths};
-use tokenizers::Tokenizer;
+use privacy_filter_tokenizer::PrivacyFilterTokenizer;
 
 const BENCH_SEED_TEXT: &str = "Case 0: Anna Kowalski reported an issue. Contact at anna.kowalski0@mail.example.com or +48 123 456 789. Ships to 12 Elm Street, Lyon. Refund to IBAN DE89 3704 0044 0532 0130 00.\n\n";
 
@@ -70,8 +70,8 @@ fn main() -> Result<()> {
         }
     };
 
-    let tokenizer = load_tokenizer(&paths.tokenizer)?;
-    let mut filter = PrivacyFilter::from_paths(&paths.model, &paths.tokenizer)?;
+    let tokenizer = PrivacyFilterTokenizer::from_path(&paths.tokenizer)?;
+    let mut filter = PrivacyFilter::from_model_path(&paths.model)?;
     run_benchmark(&mut filter, &tokenizer, &config)
 }
 
@@ -116,7 +116,7 @@ fn resolve_paths(args: &Args) -> Result<PathResolution> {
 
 fn run_benchmark(
     filter: &mut PrivacyFilter,
-    tokenizer: &Tokenizer,
+    tokenizer: &PrivacyFilterTokenizer,
     config: &BenchConfig,
 ) -> Result<()> {
     println!(
@@ -160,7 +160,7 @@ fn run_benchmark(
 
 fn benchmark_forward(
     filter: &mut PrivacyFilter,
-    tokenizer: &Tokenizer,
+    tokenizer: &PrivacyFilterTokenizer,
     tokens: usize,
     warmup: usize,
     iters: usize,
@@ -189,35 +189,20 @@ fn benchmark_forward(
     })
 }
 
-fn build_bench_ids(tokenizer: &Tokenizer, tokens: usize) -> Result<Vec<i64>> {
+fn build_bench_ids(tokenizer: &PrivacyFilterTokenizer, tokens: usize) -> Result<Vec<i64>> {
     if tokens > MAX_SEQUENCE_TOKENS {
         bail!("benchmark length {tokens} exceeds Rampart's {MAX_SEQUENCE_TOKENS}-token maximum");
     }
 
     let seed = tokenizer
-        .encode(BENCH_SEED_TEXT, false)
+        .tokenize(BENCH_SEED_TEXT)
         .map_err(|err| anyhow!("failed to tokenize benchmark seed text: {err}"))?;
-    let seed_ids = seed.get_ids();
+    let seed_ids = seed.input_ids();
     if seed_ids.is_empty() {
         bail!("benchmark seed text produced no tokens");
     }
 
-    Ok(seed_ids
-        .iter()
-        .copied()
-        .cycle()
-        .take(tokens)
-        .map(i64::from)
-        .collect())
-}
-
-fn load_tokenizer(tokenizer_path: &PathBuf) -> Result<Tokenizer> {
-    Tokenizer::from_file(tokenizer_path).map_err(|err| {
-        anyhow!(
-            "failed to load tokenizer {}: {err}",
-            tokenizer_path.display()
-        )
-    })
+    Ok(seed_ids.iter().copied().cycle().take(tokens).collect())
 }
 
 fn parse_lengths(value: &str) -> Result<Vec<usize>> {
